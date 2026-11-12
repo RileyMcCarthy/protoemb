@@ -42,6 +42,111 @@ static uint32_t unpack_bits(const uint8_t *buf, uint32_t bit_off, uint32_t bits)
     return value;
 }
 
+{# Which code helpers the packed fields use, so each is emitted only when needed. #}
+{% set uses = namespace(signed=false, unsigned=false, signed_scaled=false, unsigned_scaled=false, float=false) %}
+{% set packed_fields = [] %}
+{% for _n, _s in structs.items() if _s._is_packed %}{% for f in _s.fields %}{% set _ = packed_fields.append(f) %}{% endfor %}{% endfor %}
+{% for _n, _u in unions.items() if _u._is_packed %}{% for f in _u.variants %}{% set _ = packed_fields.append(f) %}{% endfor %}{% endfor %}
+{% for f in packed_fields if f._is_numeric %}
+{% if f._raw_storage %}{% if f._min_wire is not none %}{% if f._is_signed %}{% set uses.signed = true %}{% else %}{% set uses.unsigned = true %}{% endif %}{% endif %}
+{% elif f._is_float %}{% if f._min is not none %}{% set uses.float = true %}{% endif %}
+{% elif f._is_signed %}{% if f._min is not none %}{% set uses.signed_scaled = true %}{% endif %}
+{% else %}{% set uses.unsigned_scaled = true %}
+{% endif %}
+{% endfor %}
+{% if uses.signed or uses.unsigned or uses.signed_scaled or uses.unsigned_scaled or uses.float %}
+/* A packed numeric field holds codes 0 to 2^bits - 1, the code being the value's
+ * steps above the field's lowest value. A value outside that range is held to
+ * it: below it packs as the lowest code, above it as the highest, so a reader
+ * sees the limit the value passed rather than a wrapped value. */
+
+/** The highest code a `bits`-wide field holds. */
+static uint32_t top_code(uint32_t bits)
+{
+    return (bits >= 32U) ? 0xFFFFFFFFU : ((1U << bits) - 1U);
+}
+
+{% endif %}
+{% if uses.signed %}
+/** Code of a signed value already in wire steps (raw storage), lowest value `min`. */
+static uint32_t signed_code(int32_t value, int32_t min, uint32_t bits)
+{
+    uint32_t code = 0U;
+    if (value > min)
+    {
+        code = (uint32_t)value - (uint32_t)min;
+        if (code > top_code(bits))
+        {
+            code = top_code(bits);
+        }
+    }
+    return code;
+}
+
+{% endif %}
+{% if uses.unsigned %}
+/** Code of an unsigned value already in wire steps (raw storage), lowest value `min`. */
+static uint32_t unsigned_code(uint32_t value, uint32_t min, uint32_t bits)
+{
+    uint32_t code = 0U;
+    if (value > min)
+    {
+        code = value - min;
+        if (code > top_code(bits))
+        {
+            code = top_code(bits);
+        }
+    }
+    return code;
+}
+
+{% endif %}
+{% if uses.signed_scaled %}
+/** Code of a signed value in whole units, `scale` steps to the unit, lowest
+ *  value `min`. Above the range it packs as the highest whole unit. */
+static uint32_t signed_scaled_code(int32_t value, int32_t min, uint32_t scale, uint32_t bits)
+{
+    uint32_t code = 0U;
+    if (value > min)
+    {
+        const uint32_t topUnits = top_code(bits) / scale;
+        const uint32_t units = (uint32_t)value - (uint32_t)min;
+        code = ((units > topUnits) ? topUnits : units) * scale;
+    }
+    return code;
+}
+
+{% endif %}
+{% if uses.unsigned_scaled %}
+/** Code of an unsigned value in whole units, `scale` steps to the unit, lowest
+ *  value `min`. Above the range it packs as the highest whole unit. */
+static uint32_t unsigned_scaled_code(uint32_t value, uint32_t min, uint32_t scale, uint32_t bits)
+{
+    uint32_t code = 0U;
+    if (value > min)
+    {
+        const uint32_t topUnits = top_code(bits) / scale;
+        const uint32_t units = value - min;
+        code = ((units > topUnits) ? topUnits : units) * scale;
+    }
+    return code;
+}
+
+{% endif %}
+{% if uses.float %}
+/** Code of a float value, `scale` steps to the unit, lowest value `min`. */
+static uint32_t float_code(float value, float min, float scale, uint32_t bits)
+{
+    uint32_t code = 0U;
+    if (value > min)
+    {
+        const float steps = (value - min) * scale;
+        code = (steps >= (float)top_code(bits)) ? top_code(bits) : (uint32_t)steps;
+    }
+    return code;
+}
+
+{% endif %}
 /** Sign-extend a value from `bits` width to int32_t */
 static int32_t sign_extend(uint32_t value, uint32_t bits)
 {
@@ -58,14 +163,20 @@ static int32_t sign_extend(uint32_t value, uint32_t bits)
     return (int32_t)value;
 }
 
+{# The wire code of a packed numeric field's value `val`, held to the field's range. #}
+{% macro c_code(f, val, bits) -%}
+{% if f._raw_storage %}{% if f._min_wire is not none %}{% if f._is_signed %}signed_code({{ val }}, {{ f._min_wire }}, {{ bits }}U){% else %}unsigned_code({{ val }}, {{ f._min_wire }}U, {{ bits }}U){% endif %}{% else %}(uint32_t){{ val }}{% endif %}
+{%- elif f._is_float %}{% if f._min is not none %}float_code({{ val }}, {{ f._min }}f, {{ f._scale }}f, {{ bits }}U){% else %}(uint32_t)({{ val }} * {{ f._scale }}f){% endif %}
+{%- elif f._is_signed %}{% if f._min is not none %}signed_scaled_code({{ val }}, {{ f._min | int }}, {{ f._scale }}U, {{ bits }}U){% else %}(uint32_t)({{ val }} * {{ f._scale }}){% endif %}
+{%- else %}unsigned_scaled_code({{ val }}, {{ (f._min or 0) | int }}U, {{ f._scale }}U, {{ bits }}U)
+{%- endif %}
+{%- endmacro %}
 {# ── Per-element leaf macros (used for array elements; off/val are expressions) ── #}
 {% macro c_pack_leaf(f, off, val) -%}
 {% if f._is_struct or f._is_union %}{{ prefix }}_{{ f.type }}_pack(buf, {{ off }}, &{{ val }});
 {%- elif f._is_bool %}pack_bits(buf, {{ off }}, 1, {{ val }} ? 1U : 0U);
 {%- elif f._is_enum %}{% set ed = enums[f.type] %}{% if ed._is_remap and ed._remap_style == 'array' %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, {{ prefix_upper }}_{{ f.type | upper_snake }}_VALUE_TO_WIRE[{{ val }}]);{% elif ed._is_remap %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, {{ prefix }}_{{ f.type }}_valueToWire((uint8_t){{ val }}));{% else %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, (uint32_t){{ val }});{% endif %}
-{%- elif f._raw_storage %}{% if f._min_wire is not none %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, (uint32_t)({{ val }} - ({{ f._min_wire }})));{% else %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, (uint32_t){{ val }});{% endif %}
-{%- elif f._is_signed %}{% if f._min is not none %}{% if f._is_float %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, (uint32_t)(({{ val }} - ({{ f._min }}f)) * {{ f._scale }}f));{% else %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, (uint32_t)(({{ val }} - ({{ f._min | int }})) * {{ f._scale }}));{% endif %}{% else %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, (uint32_t)({{ val }} * {{ f._scale }}));{% endif %}
-{%- else %}{% if f._min is not none and f._min != 0 %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, (uint32_t)(({{ val }} - ({{ f._min | int }})) * {{ f._scale }}));{% else %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, (uint32_t)({{ val }} * {{ f._scale }}));{% endif %}
+{%- else %}pack_bits(buf, {{ off }}, {{ f._elem_bits }}, {{ c_code(f, val, f._elem_bits) }});
 {%- endif %}
 {%- endmacro %}
 {% macro c_unpack_leaf(f, off, lval) -%}
@@ -233,30 +344,8 @@ void {{ prefix }}_{{ name }}_encode(uint8_t *buf, const {{ prefix }}_{{ name }}_
     {% else %}
     pack_bits(buf, {{ f._bit_offset }}, {{ f._bits }}, (uint32_t)src->{{ f.name }});
     {% endif %}
-    {% elif f._raw_storage %}
-    /* Raw storage: struct holds scaled integer, just subtract wire offset */
-    {% if f._min_wire is not none %}
-    pack_bits(buf, {{ f._bit_offset }}, {{ f._bits }}, (uint32_t)(src->{{ f.name }} - ({{ f._min_wire }})));
     {% else %}
-    pack_bits(buf, {{ f._bit_offset }}, {{ f._bits }}, (uint32_t)src->{{ f.name }});
-    {% endif %}
-    {% elif f._is_signed %}
-    {% if f._min is not none %}
-    /* Offset binary: encode = (value - min) * scale */
-    {% if f._is_float %}
-    pack_bits(buf, {{ f._bit_offset }}, {{ f._bits }}, (uint32_t)((src->{{ f.name }} - ({{ f._min }}f)) * {{ f._scale }}f));
-    {% else %}
-    pack_bits(buf, {{ f._bit_offset }}, {{ f._bits }}, (uint32_t)((src->{{ f.name }} - ({{ f._min | int }})) * {{ f._scale }}));
-    {% endif %}
-    {% else %}
-    pack_bits(buf, {{ f._bit_offset }}, {{ f._bits }}, (uint32_t)(src->{{ f.name }} * {{ f._scale }}));
-    {% endif %}
-    {% else %}
-    {% if f._min is not none and f._min != 0 %}
-    pack_bits(buf, {{ f._bit_offset }}, {{ f._bits }}, (uint32_t)((src->{{ f.name }} - ({{ f._min | int }})) * {{ f._scale }}));
-    {% else %}
-    pack_bits(buf, {{ f._bit_offset }}, {{ f._bits }}, (uint32_t)(src->{{ f.name }} * {{ f._scale }}));
-    {% endif %}
+    pack_bits(buf, {{ f._bit_offset }}, {{ f._bits }}, {{ c_code(f, 'src->' ~ f.name, f._bits) }});
     {% endif %}
     {% endfor %}
 {% else %}
@@ -327,28 +416,8 @@ static void {{ prefix }}_{{ name }}_pack(uint8_t *buf, uint32_t base, const {{ p
     {% else %}
     pack_bits(buf, base + {{ f._bit_offset }}U, {{ f._bits }}, (uint32_t)src->{{ f.name }});
     {% endif %}
-    {% elif f._raw_storage %}
-    {% if f._min_wire is not none %}
-    pack_bits(buf, base + {{ f._bit_offset }}U, {{ f._bits }}, (uint32_t)(src->{{ f.name }} - ({{ f._min_wire }})));
     {% else %}
-    pack_bits(buf, base + {{ f._bit_offset }}U, {{ f._bits }}, (uint32_t)src->{{ f.name }});
-    {% endif %}
-    {% elif f._is_signed %}
-    {% if f._min is not none %}
-    {% if f._is_float %}
-    pack_bits(buf, base + {{ f._bit_offset }}U, {{ f._bits }}, (uint32_t)((src->{{ f.name }} - ({{ f._min }}f)) * {{ f._scale }}f));
-    {% else %}
-    pack_bits(buf, base + {{ f._bit_offset }}U, {{ f._bits }}, (uint32_t)((src->{{ f.name }} - ({{ f._min | int }})) * {{ f._scale }}));
-    {% endif %}
-    {% else %}
-    pack_bits(buf, base + {{ f._bit_offset }}U, {{ f._bits }}, (uint32_t)(src->{{ f.name }} * {{ f._scale }}));
-    {% endif %}
-    {% else %}
-    {% if f._min is not none and f._min != 0 %}
-    pack_bits(buf, base + {{ f._bit_offset }}U, {{ f._bits }}, (uint32_t)((src->{{ f.name }} - ({{ f._min | int }})) * {{ f._scale }}));
-    {% else %}
-    pack_bits(buf, base + {{ f._bit_offset }}U, {{ f._bits }}, (uint32_t)(src->{{ f.name }} * {{ f._scale }}));
-    {% endif %}
+    pack_bits(buf, base + {{ f._bit_offset }}U, {{ f._bits }}, {{ c_code(f, 'src->' ~ f.name, f._bits) }});
     {% endif %}
     {% endfor %}
 }

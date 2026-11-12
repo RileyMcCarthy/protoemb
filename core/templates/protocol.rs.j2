@@ -23,16 +23,21 @@ pub const NODE_{{ node | upper_snake }}: u8 = {{ loop.index0 }};
 {% endfor %}
 {% endif %}
 
+{# The wire code of a packed numeric field's value `val`, held to the field's
+   range (a signed field without a `min` packs two's complement). #}
+{% macro rs_code(f, val, bits) -%}
+{% if f._is_float %}{% if f._min is not none %}float_code({{ val }}, {{ f._min }}f32, {{ f._scale }}f32, {{ bits }}){% else %}({{ val }} * {{ f._scale }}f32) as u32{% endif %}
+{%- elif f._raw_storage %}{% if f._min_wire is not none %}{% if f._is_signed %}signed_code({{ val }}, {{ f._min_wire }}i32, {{ bits }}){% else %}unsigned_code({{ val }}, {{ f._min_wire }}u32, {{ bits }}){% endif %}{% else %}{{ val }} as u32{% endif %}
+{%- elif f._is_signed %}{% if f._min is not none %}signed_scaled_code({{ val }}, {{ f._min | int }}i32, {{ f._scale }}u32, {{ bits }}){% else %}({{ val }}{% if f._has_scale %}.wrapping_mul({{ f._scale }}i32){% endif %}) as u32{% endif %}
+{%- else %}unsigned_scaled_code({{ val }}, {{ (f._min or 0) | int }}u32, {{ f._scale }}u32, {{ bits }})
+{%- endif %}
+{%- endmacro %}
 {# ── Per-element leaf macros (used for array elements; off/val are expressions) ── #}
 {% macro rs_pack_leaf(f, buf, off, val) -%}
 {% if f._is_struct or f._is_union %}{{ val }}.pack_into({{ buf }}, {{ off }});
 {%- elif f._is_bool %}pack_bits({{ buf }}, {{ off }}, 1, if {{ val }} { 1 } else { 0 });
 {%- elif f._is_enum %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, {{ val }}.to_wire() as u32);
-{%- elif f._is_float %}{% if f._min is not none %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, (({{ val }} - ({{ f._min }}f32)) * {{ f._scale }}f32) as u32);{% else %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, ({{ val }} * {{ f._scale }}f32) as u32);{% endif %}
-{#- raw_storage: memory already holds scaled wire integer (mN/µm); match C packed path (val - min_wire). -#}
-{%- elif f._raw_storage %}{% if f._min_wire is not none %}{% if f._is_signed %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, (({{ val }} - ({{ f._min_wire }}i32)) as u32));{% else %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, {{ val }}.wrapping_sub({{ f._min_wire }}u32));{% endif %}{% else %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, {{ val }} as u32);{% endif %}
-{%- elif f._is_signed %}{% if f._min is not none %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, (({{ val }} - ({{ f._min | int }}i32)){% if f._has_scale %}.wrapping_mul({{ f._scale }}i32){% endif %}) as u32);{% else %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, ({{ val }}{% if f._has_scale %}.wrapping_mul({{ f._scale }}i32){% endif %}) as u32);{% endif %}
-{%- else %}{% if f._min is not none and f._min != 0 %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, ({{ val }}.wrapping_sub({{ f._min | int }}u32)){% if f._has_scale %}.wrapping_mul({{ f._scale }}u32){% endif %});{% else %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, {{ val }}{% if f._has_scale %}.wrapping_mul({{ f._scale }}u32){% endif %});{% endif %}
+{%- else %}pack_bits({{ buf }}, {{ off }}, {{ f._elem_bits }}, {{ rs_code(f, val, f._elem_bits) }});
 {%- endif %}
 {%- endmacro %}
 {# Aligned numeric leaf: raw_storage (already wire integer) and scale==1 fields
@@ -291,34 +296,8 @@ impl {{ name }} {
         pack_bits(buf, base + {{ f._bit_offset }}, 1, if self.{{ f.name | snake_case | rust_safe }} { 1 } else { 0 });
         {% elif f._is_enum %}
         pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, self.{{ f.name | snake_case | rust_safe }}.to_wire() as u32);
-        {% elif f._is_float %}
-        {% if f._min is not none %}
-        pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, ((self.{{ f.name | snake_case | rust_safe }} - ({{ f._min }}f32)) * {{ f._scale }}f32) as u32);
         {% else %}
-        pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, (self.{{ f.name | snake_case | rust_safe }} * {{ f._scale }}f32) as u32);
-        {% endif %}
-        {% elif f._raw_storage %}
-        {% if f._min_wire is not none %}
-        {% if f._is_signed %}
-        pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, ((self.{{ f.name | snake_case | rust_safe }} - ({{ f._min_wire }}i32)) as u32));
-        {% else %}
-        pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, self.{{ f.name | snake_case | rust_safe }}.wrapping_sub({{ f._min_wire }}u32));
-        {% endif %}
-        {% else %}
-        pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, self.{{ f.name | snake_case | rust_safe }} as u32);
-        {% endif %}
-        {% elif f._is_signed %}
-        {% if f._min is not none %}
-        pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, ((self.{{ f.name | snake_case | rust_safe }} - ({{ f._min | int }}i32)){% if f._has_scale %}.wrapping_mul({{ f._scale }}i32){% endif %}) as u32);
-        {% else %}
-        pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, (self.{{ f.name | snake_case | rust_safe }}{% if f._has_scale %}.wrapping_mul({{ f._scale }}i32){% endif %}) as u32);
-        {% endif %}
-        {% else %}
-        {% if f._min is not none and f._min != 0 %}
-        pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, (self.{{ f.name | snake_case | rust_safe }}.wrapping_sub({{ f._min | int }}u32)){% if f._has_scale %}.wrapping_mul({{ f._scale }}u32){% endif %});
-        {% else %}
-        pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, self.{{ f.name | snake_case | rust_safe }}{% if f._has_scale %}.wrapping_mul({{ f._scale }}u32){% endif %});
-        {% endif %}
+        pack_bits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, {{ rs_code(f, 'self.' ~ (f.name | snake_case | rust_safe), f._bits) }});
         {% endif %}
         {% endfor %}
     }
@@ -399,34 +378,8 @@ impl {{ name }} {
         {% elif f._is_enum %}
         {% set enum_def = enums[f.type] %}
         pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, self.{{ f.name | snake_case | rust_safe }}.to_wire() as u32);
-        {% elif f._is_float %}
-        {% if f._min is not none %}
-        pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, ((self.{{ f.name | snake_case | rust_safe }} - ({{ f._min }}f32)) * {{ f._scale }}f32) as u32);
         {% else %}
-        pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, (self.{{ f.name | snake_case | rust_safe }} * {{ f._scale }}f32) as u32);
-        {% endif %}
-        {% elif f._raw_storage %}
-        {% if f._min_wire is not none %}
-        {% if f._is_signed %}
-        pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, ((self.{{ f.name | snake_case | rust_safe }} - ({{ f._min_wire }}i32)) as u32));
-        {% else %}
-        pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, self.{{ f.name | snake_case | rust_safe }}.wrapping_sub({{ f._min_wire }}u32));
-        {% endif %}
-        {% else %}
-        pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, self.{{ f.name | snake_case | rust_safe }} as u32);
-        {% endif %}
-        {% elif f._is_signed %}
-        {% if f._min is not none %}
-        pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, ((self.{{ f.name | snake_case | rust_safe }} - ({{ f._min | int }}i32)){% if f._has_scale %}.wrapping_mul({{ f._scale }}i32){% endif %}) as u32);
-        {% else %}
-        pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, (self.{{ f.name | snake_case | rust_safe }}{% if f._has_scale %}.wrapping_mul({{ f._scale }}i32){% endif %}) as u32);
-        {% endif %}
-        {% else %}
-        {% if f._min is not none and f._min != 0 %}
-        pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, (self.{{ f.name | snake_case | rust_safe }}.wrapping_sub({{ f._min | int }}u32)){% if f._has_scale %}.wrapping_mul({{ f._scale }}u32){% endif %});
-        {% else %}
-        pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, self.{{ f.name | snake_case | rust_safe }}{% if f._has_scale %}.wrapping_mul({{ f._scale }}u32){% endif %});
-        {% endif %}
+        pack_bits(&mut buf, {{ f._bit_offset }}, {{ f._bits }}, {{ rs_code(f, 'self.' ~ (f.name | snake_case | rust_safe), f._bits) }});
         {% endif %}
         {% endfor %}
 {% endif %}
@@ -733,6 +686,54 @@ fn pack_bits(buf: &mut [u8], bit_off: u32, bits: u32, value: u32) {
             buf[byte_idx] |= 1 << bit_idx;
         }
     }
+}
+
+// A packed numeric field holds codes 0 to 2^bits - 1, the code being the
+// value's steps above the field's lowest value. A value outside that range is
+// held to it: below it packs as the lowest code, above it as the highest, so a
+// reader sees the limit the value passed rather than a wrapped value.
+
+/// The highest code a `bits`-wide field holds.
+fn top_code(bits: u32) -> u32 {
+    if bits >= 32 { u32::MAX } else { (1u32 << bits) - 1 }
+}
+
+/// Code of a signed value already in wire steps (raw storage), lowest value `min`.
+fn signed_code(value: i32, min: i32, bits: u32) -> u32 {
+    if value <= min { 0 } else { ((value as u32).wrapping_sub(min as u32)).min(top_code(bits)) }
+}
+
+/// Code of an unsigned value already in wire steps (raw storage), lowest value `min`.
+fn unsigned_code(value: u32, min: u32, bits: u32) -> u32 {
+    if value <= min { 0 } else { (value - min).min(top_code(bits)) }
+}
+
+/// Code of a signed value in whole units, `scale` steps to the unit, lowest
+/// value `min`. Above the range it packs as the highest whole unit.
+fn signed_scaled_code(value: i32, min: i32, scale: u32, bits: u32) -> u32 {
+    if value <= min {
+        return 0;
+    }
+    let units = (value as u32).wrapping_sub(min as u32);
+    units.min(top_code(bits) / scale) * scale
+}
+
+/// Code of an unsigned value in whole units, `scale` steps to the unit, lowest
+/// value `min`. Above the range it packs as the highest whole unit.
+fn unsigned_scaled_code(value: u32, min: u32, scale: u32, bits: u32) -> u32 {
+    if value <= min {
+        return 0;
+    }
+    (value - min).min(top_code(bits) / scale) * scale
+}
+
+/// Code of a float value, `scale` steps to the unit, lowest value `min`.
+fn float_code(value: f32, min: f32, scale: f32, bits: u32) -> u32 {
+    if value.is_nan() || value <= min {
+        return 0;
+    }
+    let steps = (value - min) * scale;
+    if steps >= top_code(bits) as f32 { top_code(bits) } else { steps as u32 }
 }
 
 /// Read `bits` bits from `buf` starting at `bit_off`. LSB-first. Returns unsigned.

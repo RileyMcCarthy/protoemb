@@ -61,11 +61,11 @@ def test_generated_rust_packed_raw_uses_min_wire(schema_path, tmp_path):
     r = generate(schema_path, "rs", out)
     assert r.returncode == 0, r.stderr
     rs = (out / "rawdemo.rs").read_text()
-    # Encode: (self.force - (-100000i32)) as u32 — no scale multiply on force
+    # Encode: the code above min_wire, held to the field — no scale multiply on force
     assert re.search(
-        r"self\.force\s*-\s*\(\s*-100000i32\s*\)",
+        r"signed_code\(self\.force,\s*-100000i32,",
         rs,
-    ), "Rust encode must subtract min_wire"
+    ), "Rust encode must take the code above min_wire"
     force_packs = re.findall(r"pack_bits\([^;]*self\.force[^;]*;", rs, re.DOTALL)
     assert force_packs, "expected pack_bits involving self.force"
     for pack in force_packs:
@@ -82,7 +82,7 @@ def test_generated_c_packed_raw_uses_min_wire(schema_path, tmp_path):
     r = generate(schema_path, "c", out)
     assert r.returncode == 0, r.stderr
     c = (out / "rawdemo.c").read_text().replace(" ", "")
-    assert "src->force-(-100000)" in c
+    assert "signed_code(src->force,-100000," in c
     assert "+(-100000)" in c
 
 
