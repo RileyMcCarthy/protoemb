@@ -29,6 +29,12 @@ VECTORS = [
     ("aligned_zero", "AlignedRaw", {"force": 0}),
     ("aligned_mid", "AlignedRaw", {"force": 12345}),
     ("aligned_max", "AlignedRaw", {"force": 100000}),
+    # Outside the range a packed field can hold: below it packs as the lowest
+    # code, above it as the highest, in every language.
+    ("sample_below_range", "Sample", {"force": -150000, "position": -300000}),
+    ("sample_above_range", "Sample", {"force": 300000, "position": 600000}),
+    ("counts_below_range", "Counts", {"count": 0, "level": -60}),
+    ("counts_above_range", "Counts", {"count": 5000, "level": 60}),
 ]
 
 

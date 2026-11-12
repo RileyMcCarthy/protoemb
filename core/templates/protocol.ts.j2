@@ -34,12 +34,22 @@ export const NODE = {
 {% endif %}
 
 /* ── Per-element leaf macros (used for array elements; off/val are expressions) ── */
+{# The wire code of a packed numeric field's value `val`: offset-binary and
+   unsigned fields are held to the field's range; a signed field without a
+   `min` packs two's complement. A scaled integer field the C and Rust codecs
+   hold in whole units (not raw storage) tops out at its highest whole unit. #}
+{% macro ts_code(f, val, bits) -%}
+{% set whole = f._scale if (f._has_scale and not f._raw_storage and not f._is_float) else 1 %}
+{%- if f._min is not none %}heldCode(Math.round(({{ val }} - ({{ f._min }})) * {{ f._scale }}), {{ bits }}, {{ whole }})
+{%- elif f._is_signed %}Math.round({{ val }} * {{ f._scale }})
+{%- else %}heldCode(Math.round({{ val }} * {{ f._scale }}), {{ bits }}, {{ whole }})
+{%- endif %}
+{%- endmacro %}
 {% macro ts_pack_leaf(f, off, val) -%}
 {% if f._is_struct or f._is_union %}pack{{ f.type }}Into(buf, {{ off }}, {{ val }});
 {%- elif f._is_bool %}packBits(buf, {{ off }}, 1, {{ val }} ? 1 : 0);
 {%- elif f._is_enum %}{% if enums[f.type]._is_remap %}packBits(buf, {{ off }}, {{ f._elem_bits }}, {{ f.type | upper_snake }}_VALUE_TO_WIRE[{{ val }}] ?? 0);{% else %}packBits(buf, {{ off }}, {{ f._elem_bits }}, {{ val }});{% endif %}
-{%- elif f._is_signed %}{% if f._min is not none %}packBits(buf, {{ off }}, {{ f._elem_bits }}, Math.round(({{ val }} - ({{ f._min }})) * {{ f._scale }}));{% else %}packBits(buf, {{ off }}, {{ f._elem_bits }}, Math.round({{ val }} * {{ f._scale }}));{% endif %}
-{%- else %}{% if f._min is not none and f._min != 0 %}packBits(buf, {{ off }}, {{ f._elem_bits }}, Math.round(({{ val }} - ({{ f._min }})) * {{ f._scale }}));{% else %}packBits(buf, {{ off }}, {{ f._elem_bits }}, Math.round({{ val }} * {{ f._scale }}));{% endif %}
+{%- else %}packBits(buf, {{ off }}, {{ f._elem_bits }}, {{ ts_code(f, val, f._elem_bits) }});
 {%- endif %}
 {%- endmacro %}
 {% macro ts_unpack_expr(f, off) -%}
@@ -243,6 +253,17 @@ function packBits(buf: Uint8Array, bitOff: number, bits: number, value: number):
     }
 }
 
+/**
+ * A packed field's code held to its `bits`: a value below the field's range
+ * packs as the lowest code and one above it as the highest code that is a
+ * whole number of `step`s, so a reader sees the limit the value passed rather
+ * than a wrapped value.
+ */
+function heldCode(code: number, bits: number, step: number): number {
+    const top = Math.floor((2 ** bits - 1) / step) * step;
+    return code > 0 ? Math.min(code, top) : 0;
+}
+
 function unpackBits(buf: Uint8Array, bitOff: number, bits: number): number {
     let value = 0;
     for (let i = 0; i < bits; i++) {
@@ -284,18 +305,8 @@ function pack{{ name }}Into(buf: Uint8Array, base: number, src: {{ name }}): voi
     {% else %}
     packBits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, src.{{ f.name }});
     {% endif %}
-    {% elif f._is_signed %}
-    {% if f._min is not none %}
-    packBits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, Math.round((src.{{ f.name }} - ({{ f._min }})) * {{ f._scale }}));
     {% else %}
-    packBits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, Math.round(src.{{ f.name }} * {{ f._scale }}));
-    {% endif %}
-    {% else %}
-    {% if f._min is not none and f._min != 0 %}
-    packBits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, Math.round((src.{{ f.name }} - ({{ f._min }})) * {{ f._scale }}));
-    {% else %}
-    packBits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, Math.round(src.{{ f.name }} * {{ f._scale }}));
-    {% endif %}
+    packBits(buf, base + {{ f._bit_offset }}, {{ f._bits }}, {{ ts_code(f, 'src.' ~ f.name, f._bits) }});
     {% endif %}
     {% endfor %}
 }
@@ -366,18 +377,8 @@ export function encode{{ name }}(src: {{ name }}): Uint8Array {
     {% else %}
     packBits(buf, {{ f._bit_offset }}, {{ f._bits }}, src.{{ f.name }});
     {% endif %}
-    {% elif f._is_signed %}
-    {% if f._min is not none %}
-    packBits(buf, {{ f._bit_offset }}, {{ f._bits }}, Math.round((src.{{ f.name }} - ({{ f._min }})) * {{ f._scale }}));
     {% else %}
-    packBits(buf, {{ f._bit_offset }}, {{ f._bits }}, Math.round(src.{{ f.name }} * {{ f._scale }}));
-    {% endif %}
-    {% else %}
-    {% if f._min is not none and f._min != 0 %}
-    packBits(buf, {{ f._bit_offset }}, {{ f._bits }}, Math.round((src.{{ f.name }} - ({{ f._min }})) * {{ f._scale }}));
-    {% else %}
-    packBits(buf, {{ f._bit_offset }}, {{ f._bits }}, Math.round(src.{{ f.name }} * {{ f._scale }}));
-    {% endif %}
+    packBits(buf, {{ f._bit_offset }}, {{ f._bits }}, {{ ts_code(f, 'src.' ~ f.name, f._bits) }});
     {% endif %}
     {% endfor %}
 {% endif %}

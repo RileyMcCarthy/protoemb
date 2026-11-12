@@ -99,6 +99,12 @@ time (`*_WIRE_SIZE`). Fields are laid out in declaration order.
   combined with scale.
 - A fractional `scale` is only valid on a `float` field. `float` is supported
   in packed structs and unions only; the generator rejects it in aligned ones.
+- A packed offset-binary or unsigned field holds codes `0` to `2^bits - 1`. Every
+  encoder holds a value outside that range to it: a value below the field's
+  `min` packs as code `0`, and one above the top packs as the highest code (for
+  a scaled integer field held in whole units, the highest whole unit), so a
+  reader sees the end of the range the value passed. A signed field without a
+  `min` packs two's complement.
 
 #### Memory models (scale / `raw_storage`)
 
