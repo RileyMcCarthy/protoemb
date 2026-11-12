@@ -107,6 +107,8 @@ bool {{ prefix }}_Runtime_sendNotificationFromCallback({{ prefix }}_Runtime_t *r
  *   - onQuery_*: WRITE-frame queries (returns DATA or a NACK disposition)
  *   - onWrite_*: WRITE-frame commands (returns ACK or a NACK disposition)
  *   A read provider that returns false is NACKed as UNAVAILABLE.
+ *   A typed write or query whose payload names an enum variant the schema
+ *   does not define is NACKed as BAD_VALUE; its handler is not called.
  *
  * Transport + time are provided the same way (declared here, defined by the
  * application). They are plain extern functions, NOT registered function

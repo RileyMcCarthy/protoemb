@@ -26,6 +26,7 @@ EXPECTED = [
     "0x02 BAD_CRC",
     "0x03 BAD_SIZE",
     "0x04 UNAVAILABLE",
+    "0x05 BAD_VALUE",
     "0x20 TOO_HIGH",
     "0x40 LOCKED",
 ]

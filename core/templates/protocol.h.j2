@@ -96,6 +96,50 @@ static inline uint8_t {{ prefix }}_{{ name }}_valueToWire(uint8_t value)
 }
 {% endif %}
 {% endif %}
+
+/** The {{ name }} variant at packed wire index `wire`. False, leaving `out`
+ *  unchanged, when no variant has that index. */
+static inline bool {{ prefix }}_{{ name }}_fromWire(uint32_t wire, {{ prefix }}_{{ name }}_E *out)
+{
+    bool defined = false;
+    if (wire < {{ enum._count }}U)
+    {
+        {% if enum._is_remap %}
+        *out = ({{ prefix }}_{{ name }}_E){{ prefix_upper }}_{{ name | upper_snake }}_WIRE_TO_VALUE[wire];
+        {% else %}
+        *out = ({{ prefix }}_{{ name }}_E)wire;
+        {% endif %}
+        defined = true;
+    }
+    return defined;
+}
+
+/** The {{ name }} variant whose value is `value` (an aligned field carries the
+ *  value). False, leaving `out` unchanged, when no variant has that value. */
+static inline bool {{ prefix }}_{{ name }}_fromValue(uint32_t value, {{ prefix }}_{{ name }}_E *out)
+{
+    bool defined = false;
+    {% if enum._is_remap %}
+    switch (value)
+    {
+    {% for v in enum._sorted_variants %}
+    case {{ v.value }}U:
+    {% endfor %}
+        *out = ({{ prefix }}_{{ name }}_E)value;
+        defined = true;
+        break;
+    default:
+        break;
+    }
+    {% else %}
+    if (value < {{ enum._count }}U)
+    {
+        *out = ({{ prefix }}_{{ name }}_E)value;
+        defined = true;
+    }
+    {% endif %}
+    return defined;
+}
 {% endfor %}
 
 {% if unions %}
@@ -126,7 +170,8 @@ typedef struct
 } {{ prefix }}_{{ name }}_t;
 
 void {{ prefix }}_{{ name }}_encode(uint8_t *buf, const {{ prefix }}_{{ name }}_t *src);
-void {{ prefix }}_{{ name }}_decode(const uint8_t *buf, {{ prefix }}_{{ name }}_t *dst);
+/** Decode; false when the tag, or the value it carries, names no variant. */
+bool {{ prefix }}_{{ name }}_decode(const uint8_t *buf, {{ prefix }}_{{ name }}_t *dst);
 {% endfor %}
 
 {% endif %}
@@ -181,9 +226,11 @@ typedef struct
 void {{ prefix }}_{{ name }}_encode(uint8_t *buf, const {{ prefix }}_{{ name }}_t *src);
 
 /**
- * Decode {{ s._wire_size }} bytes into {{ prefix }}_{{ name }}_t.
+ * Decode {{ s._wire_size }} bytes into {{ prefix }}_{{ name }}_t. False when a field
+ * names an enum variant the schema does not define; the payload is then not a
+ * valid {{ name }}, and a field it names no variant for is left zero.
  */
-void {{ prefix }}_{{ name }}_decode(const uint8_t *buf, {{ prefix }}_{{ name }}_t *dst);
+bool {{ prefix }}_{{ name }}_decode(const uint8_t *buf, {{ prefix }}_{{ name }}_t *dst);
 {% endfor %}
 
 /* ============================================================

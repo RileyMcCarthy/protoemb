@@ -230,7 +230,11 @@ static void {{ prefix }}_Runtime_dispatchWrite({{ prefix }}_Runtime_t *runtime,
         {
             {{ prefix }}_{{ msg._request_name }}_t request;
             (void)memset(&request, 0, sizeof(request));
-            {{ prefix }}_{{ msg._request_name }}_decode(payload, &request);
+            if (!{{ prefix }}_{{ msg._request_name }}_decode(payload, &request))
+            {
+                (void){{ prefix }}_Runtime_sendNack(runtime, command, (uint8_t){{ prefix_upper }}_NACK_REASON_BAD_VALUE);
+                break;
+            }
 {% if msg._semantic == "query" %}
             {
                 const {{ prefix }}_RuntimeQueryDisposition_E disposition =
