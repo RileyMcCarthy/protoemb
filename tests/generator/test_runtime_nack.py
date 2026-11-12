@@ -11,21 +11,29 @@ import subprocess
 
 import pytest
 import yaml
-from protoemb_testkit import field, generate, message, schema, struct
+from protoemb_testkit import enum, field, generate, message, schema, struct
 
 CC = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
 pytestmark = pytest.mark.skipif(CC is None, reason="no C compiler on PATH")
 
 SCHEMA = schema(
     prefix="Nk",
+    enums={
+        # Three variants in two bits: wire index 3 names no variant.
+        "Cmd": enum({"name": "GO", "value": 0}, {"name": "HOME", "value": 28},
+                    {"name": "STOP", "value": 122}, remap=True),
+        "Mode": enum("OFF", "ON", "AUTO"),
+    },
     structs={
         "Level": struct(field("value", "uint8")),
+        "Order": struct(field("cmd", "Cmd"), field("mode", "Mode"), field("speed", "uint8")),
         "Notification": struct(field("code", "uint8")),
     },
     messages={
         "status": message(tx_node="dev", command_id=1, response="Level"),
         "set_level": message(tx_node="host", command_id=2, request="Level"),
         "enable": message(tx_node="host", command_id=3, request="bool"),
+        "order": message(tx_node="host", command_id=4, request="Order"),
     },
     nack_reasons=[
         {"name": "TOO_HIGH", "description": "The level is above the limit."},
@@ -65,6 +73,12 @@ Nk_RuntimeWriteDisposition_E Nk_onWriteRaw_set_level(const uint8_t *payload, uin
     return NK_RUNTIME_WRITE_DISPOSITION_NACK_BAD_SIZE;
 }
 Nk_RuntimeWriteDisposition_E Nk_onWrite_enable(bool in) { (void)in; return NK_RUNTIME_WRITE_DISPOSITION_ACK; }
+Nk_RuntimeWriteDisposition_E Nk_onWrite_order(const Nk_Order_t *in) { (void)in; return NK_RUNTIME_WRITE_DISPOSITION_ACK; }
+Nk_RuntimeWriteDisposition_E Nk_onWriteRaw_order(const uint8_t *payload, uint16_t payloadSize)
+{
+    (void)payload; (void)payloadSize;
+    return NK_RUNTIME_WRITE_DISPOSITION_NACK_BAD_SIZE;
+}
 
 int main(int argc, char **argv)
 {
@@ -169,3 +183,20 @@ def test_read_with_nothing_to_answer(device):
 
 def test_out_of_range_disposition_is_refused(device):
     assert device(write_frame(2, [9])) == "55 00 02 00"
+
+
+# Order packs cmd in bits 0-1, mode in bits 2-3, speed in bits 4-11.
+
+def test_payload_naming_no_variant_of_a_remap_enum_is_bad_value(device):
+    # cmd wire index 3: the handler is not called, and the reason says why.
+    assert device(write_frame(4, [0x03, 0x00])) == "55 00 04 05"
+
+
+def test_payload_naming_no_variant_of_a_plain_enum_is_bad_value(device):
+    # mode wire index 3.
+    assert device(write_frame(4, [0x0C, 0x00])) == "55 00 04 05"
+
+
+def test_payload_naming_defined_variants_reaches_the_handler(device):
+    # cmd STOP (index 2), mode ON (index 1).
+    assert device(write_frame(4, [0x06, 0x00])) == "55 01 04"

@@ -248,6 +248,8 @@ RUNTIME_NACK_REASONS = [
      "description": "The payload is not the size this command takes."},
     {"name": "UNAVAILABLE", "value": 0x04,
      "description": "The device has nothing to answer this read with right now."},
+    {"name": "BAD_VALUE", "value": 0x05,
+     "description": "The payload holds a value its message does not define."},
 ]
 NACK_REASON_APP_MIN = 0x20
 NACK_REASON_MAX = 0xFF
@@ -284,8 +286,8 @@ def validate_nack_reasons(reasons, errors):
         if not isinstance(name, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", name):
             errors.append(f"{where}: name must be UPPER_SNAKE_CASE")
         elif name in seen_names:
-            hint = (" (the runtime defines REFUSED, UNKNOWN_COMMAND, BAD_CRC, BAD_SIZE "
-                    "and UNAVAILABLE)") if seen_names[name]["_runtime"] else ""
+            hint = (" (the runtime defines REFUSED, UNKNOWN_COMMAND, BAD_CRC, BAD_SIZE, "
+                    "UNAVAILABLE and BAD_VALUE)") if seen_names[name]["_runtime"] else ""
             errors.append(f"{where}: duplicate name{hint}")
         else:
             seen_names[name] = r

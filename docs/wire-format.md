@@ -44,6 +44,7 @@ NOTIFICATION:   [0x55] [0x03] [0x00] [LEN_LO] [LEN_HI] [DATA…] [CRC8]
 | `0x02` | `BAD_CRC` | the WRITE frame's payload failed its CRC |
 | `0x03` | `BAD_SIZE` | the payload is not the size the command takes |
 | `0x04` | `UNAVAILABLE` | a read provider returned false |
+| `0x05` | `BAD_VALUE` | a typed write's payload names an enum variant the schema does not define (its handler is not called) |
 | `0x20`– | schema | a handler returned `NACK_<NAME>` |
 
 A schema declares its reasons in order; each is numbered from `0x20` unless it
@@ -119,6 +120,14 @@ A plain enum is encoded as its variant **index** in `ceil(log2(count))` bits. A
 `remap: true` enum has sparse semantic **values**; the wire still carries the
 compact index, with generated index↔value tables (a dense array, or a sorted
 table + binary search when the value span is large and sparse).
+
+An enum whose variant count is not a power of two leaves indices that name no
+variant (eleven variants in four bits leave 11–15), and a newer schema may
+append variants an older reader does not know. A C decoder returns false for a
+payload that names no variant it knows, and the runtime refuses such a typed
+write with `BAD_VALUE` rather than act on a command it cannot read. The host
+codecs (TypeScript, Rust) still decode such a payload, so a host can show a
+device's newer state.
 
 ### Composite types
 
