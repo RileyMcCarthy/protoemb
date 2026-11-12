@@ -30,6 +30,10 @@ NOTIFICATION:   [0x55] [0x03] [0x00] [LEN_LO] [LEN_HI] [DATA…] [CRC8]
 - **CRC8** is CRC-8/MAXIM (poly `0x8C`, reflected) over `DATA` only.
 - The streaming parser resynchronises by scanning for `0x55`; there is no
   byte-stuffing, so integrity rests on the CRC plus a clean stream.
+- The link is stop-and-wait, so a request that times out ends its exchange.
+  The host client then drops any frame it is part-way through (a reply that
+  lost bytes on the wire), and the next reply is parsed from its sync byte: a
+  short or lost reply costs one response timeout.
 
 ### NACK reasons
 

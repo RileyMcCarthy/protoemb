@@ -237,11 +237,16 @@ impl Client {
         }
 
         // ── 2. Check for response timeout ──
+        // A timeout ends the exchange. Whatever frame the parser is part-way
+        // through is the rest of that exchange (a reply that lost bytes on the
+        // wire), so it is dropped with it: the next request's reply starts on
+        // a parser waiting for a sync byte.
         if let Some(ref pending) = self.pending {
             if pending.sent_at.elapsed() >= pending.timeout {
                 let frame = pending.frame.clone();
                 log::warn!("Response timeout — clearing pending flag");
                 self.pending = None;
+                self.parser.reset();
                 events.push(Event::Timeout { frame });
             }
         }
@@ -902,6 +907,113 @@ mod tests {
             assert!(!periodic_read_queued_at(&mut client, at(ms)), "burst read at {} ms", ms);
         }
         assert!(periodic_read_queued_at(&mut client, at(65)));
+    }
+
+    /// A transport whose receive side the test keeps a handle to, so bytes
+    /// can arrive between polls the way they do from a serial port.
+    struct SharedRxTransport {
+        rx: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>,
+    }
+
+    impl Transport for SharedRxTransport {
+        fn write_all(&mut self, _data: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let mut rx = self.rx.lock().unwrap();
+            let n = buf.len().min(rx.len());
+            for slot in buf.iter_mut().take(n) {
+                *slot = rx.pop_front().unwrap();
+            }
+            Ok(n)
+        }
+
+        fn set_read_timeout(&mut self, _timeout: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn close(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn name(&self) -> &str {
+            "shared"
+        }
+    }
+
+    type Rx = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>;
+
+    fn client_with_shared_rx(response_timeout: Duration) -> (Client, Rx) {
+        let rx: Rx = Default::default();
+        let transport = Box::new(SharedRxTransport { rx: rx.clone() });
+        let client = Client::with_config(transport, ClientConfig { response_timeout });
+        (client, rx)
+    }
+
+    fn data_frame(command: u8, payload: &[u8]) -> Vec<u8> {
+        let mut frame = vec![0x55, 0x02, command, payload.len() as u8, (payload.len() >> 8) as u8];
+        frame.extend_from_slice(payload);
+        frame.push(protoemb_framing::crc8(payload));
+        frame
+    }
+
+    fn data_events(events: &[Event]) -> Vec<(u8, Vec<u8>)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Data { command, payload } => Some((*command, payload.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_reply_after_a_truncated_reply_is_parsed_once_the_request_times_out() {
+        // The device's reply to READ 2 loses its tail on the wire: the header
+        // promises 100 bytes and 20 arrive. The read times out, READ 3 goes
+        // out, and its complete reply must come through as DATA.
+        let (mut client, rx) = client_with_shared_rx(Duration::from_millis(30));
+        client.read(0x02, Priority::High, None);
+        let _ = client.poll();
+        assert!(client.is_pending());
+
+        let truncated = data_frame(0x02, &[0xA5; 100]);
+        rx.lock().unwrap().extend(&truncated[..25]);
+        assert!(data_events(&client.poll()).is_empty());
+
+        client.read(0x03, Priority::High, None);
+        std::thread::sleep(Duration::from_millis(40));
+        let events = client.poll();
+        assert_eq!(timeout_command(&events), Some(0x02), "events: {:?}", events);
+        assert_eq!(client.pending.as_ref().map(|p| p.command), Some(0x03));
+
+        rx.lock().unwrap().extend(data_frame(0x03, &[1, 2, 3]));
+        let events = client.poll();
+        assert_eq!(data_events(&events), vec![(0x03, vec![1, 2, 3])], "events: {:?}", events);
+        assert!(!client.is_pending());
+    }
+
+    #[test]
+    fn test_reply_after_a_nack_that_lost_its_reason_is_parsed_once_the_request_times_out() {
+        // A NACK arrives without its reason byte. Once its request times out,
+        // the next reply's sync byte starts that reply and is not read as the
+        // missing reason.
+        let (mut client, rx) = client_with_shared_rx(Duration::from_millis(30));
+        client.read(0x02, Priority::High, None);
+        let _ = client.poll();
+
+        rx.lock().unwrap().extend([0x55, 0x00, 0x02]);
+        let _ = client.poll();
+
+        client.read(0x03, Priority::High, None);
+        std::thread::sleep(Duration::from_millis(40));
+        let events = client.poll();
+        assert_eq!(timeout_command(&events), Some(0x02), "events: {:?}", events);
+
+        rx.lock().unwrap().extend(data_frame(0x03, &[7]));
+        let events = client.poll();
+        assert_eq!(data_events(&events), vec![(0x03, vec![7])], "events: {:?}", events);
     }
 
     #[test]
