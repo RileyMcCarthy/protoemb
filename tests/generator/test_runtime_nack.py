@@ -73,7 +73,11 @@ Nk_RuntimeWriteDisposition_E Nk_onWriteRaw_set_level(const uint8_t *payload, uin
     return NK_RUNTIME_WRITE_DISPOSITION_NACK_BAD_SIZE;
 }
 Nk_RuntimeWriteDisposition_E Nk_onWrite_enable(bool in) { (void)in; return NK_RUNTIME_WRITE_DISPOSITION_ACK; }
-Nk_RuntimeWriteDisposition_E Nk_onWrite_order(const Nk_Order_t *in) { (void)in; return NK_RUNTIME_WRITE_DISPOSITION_ACK; }
+Nk_RuntimeWriteDisposition_E Nk_onWrite_order(const Nk_Order_t *in)
+{
+    (void)in;
+    return NK_RUNTIME_WRITE_DISPOSITION_ACK;
+}
 Nk_RuntimeWriteDisposition_E Nk_onWriteRaw_order(const uint8_t *payload, uint16_t payloadSize)
 {
     (void)payload; (void)payloadSize;
